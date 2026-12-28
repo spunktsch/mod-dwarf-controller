@@ -55,8 +55,7 @@ typedef struct {
 
 static const char * const k_gate_pos[]   = { "PRE", "POST", "DUAL" };
 static const char * const k_eq_pos[]     = { "POST", "PRE" };
-static const char * const k_mid_type[]   = { "PEAK", "BP" };
-static const char * const k_amp_models[] = { "TW40", "JCM8", "5150", "DLX" };
+static const char * const k_oversmp[]    = { "1X", "2X", "4X" };
 static const char * const k_cab_irs[]    = { "V30-I5", "GB-57", "T75-R", "112-C" };
 static const char * const k_dly_modes[]  = { "DIGI", "TAPE", "BBD", "PING", "DUAL" };
 static const char * const k_rvb_modes[]  = { "ROOM", "HALL", "PLAT", "SPRG" };
@@ -96,6 +95,11 @@ static ax_block_t g_active_block;
 static uint8_t g_active_subpage;
 static uint8_t g_rig_index;
 static char g_rig_name[20];
+static char g_model_name[8];
+static const char * const k_live_model_enum[1] = { g_model_name };
+static bool g_amp_pot3_input;
+static ax_param_t g_amp_input_param;
+static ax_param_t g_amp_output_param;
 static bool g_block_picker_open;
 static bool g_rig_nav_open;
 static bool g_tuner_active;
@@ -158,6 +162,18 @@ static void ax_emit_rig_step(int8_t delta)
     char buf[16];
     snprintf(buf, sizeof(buf), "ax_r %d", (int)delta);
     ax_emit(buf);
+}
+
+static void ax_emit_model_step(int8_t delta)
+{
+    char buf[16];
+    snprintf(buf, sizeof(buf), "ax_m %d", (int)delta);
+    ax_emit(buf);
+}
+
+static void sync_amp_pot3_slot(void)
+{
+    g_params[AX_BLOCK_AMP][0][2] = g_amp_pot3_input ? g_amp_input_param : g_amp_output_param;
 }
 
 static void set_param(ax_block_t blk, uint8_t sub, uint8_t enc,
@@ -268,6 +284,8 @@ void AX_init(void)
     g_active_subpage    = 0;
     g_rig_index         = 1;
     strncpy(g_rig_name, "CALIFORNIA CLN", sizeof(g_rig_name) - 1);
+    strncpy(g_model_name, "DFLT", sizeof(g_model_name) - 1);
+    g_amp_pot3_input    = false;
     g_block_picker_open = false;
     g_rig_nav_open      = false;
     g_tuner_active      = false;
@@ -284,15 +302,22 @@ void AX_init(void)
     memset(g_foot_held, 0, sizeof(g_foot_held));
     g_foot_chord_used   = false;
 
-    /* AMP block (2 subpages: Front Plate + Model/Power) */
-    set_param(AX_BLOCK_AMP, 0, 0, 1,  "INPUT",  0.0f, -12.0f, 12.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
-    set_param(AX_BLOCK_AMP, 0, 1, 18, "PARAM1", 0.62f,  0.0f,  1.0f, 0.02f,AX_FMT_PCT,  false, NULL, 0);
-    set_param(AX_BLOCK_AMP, 0, 2, 15, "OUTPUT", 0.0f, -15.0f, 15.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
+    /* AMP block (Page 1: MODEL, PARAM1, OUT/IN toggle; Page 2: PARAM2, OVERSMP, BYPASS) */
+    set_param(AX_BLOCK_AMP, 0, 0, AX_PARAM_NONE, "MODEL", 0.0f, 0.0f, 0.0f, 1.0f, AX_FMT_ENUM, false, k_live_model_enum, 1);
+    set_param(AX_BLOCK_AMP, 0, 1, 18, "PARAM1", 0.62f,  0.0f,  1.0f, 0.02f, AX_FMT_PCT,  false, NULL, 0);
+    g_params[AX_BLOCK_AMP][0][1].fmt = AX_FMT_LOCKED;
 
-    set_param(AX_BLOCK_AMP, 1, 0, 19, "PARAM2", 0.50f,  0.0f,  1.0f, 0.02f,AX_FMT_PCT,  false, NULL, 0);
+    /* Dual-function Pot 3 storage (Pot 3 Push toggles between OUT and IN) */
+    set_param(AX_BLOCK_AMP, 0, 2, 1,  "IN>O",   0.0f, -12.0f, 12.0f, 0.5f, AX_FMT_DB, true, NULL, 0);
+    g_amp_input_param = g_params[AX_BLOCK_AMP][0][2];
+    set_param(AX_BLOCK_AMP, 0, 2, 15, "OUT>I",  0.0f, -15.0f, 15.0f, 0.5f, AX_FMT_DB, true, NULL, 0);
+    g_amp_output_param = g_params[AX_BLOCK_AMP][0][2];
+    sync_amp_pot3_slot();
+
+    set_param(AX_BLOCK_AMP, 1, 0, 19, "PARAM2", 0.50f,  0.0f,  1.0f, 0.02f, AX_FMT_PCT,  false, NULL, 0);
     g_params[AX_BLOCK_AMP][1][0].fmt = AX_FMT_LOCKED;
-    set_param(AX_BLOCK_AMP, 1, 1, AX_PARAM_NONE, "MODEL", 0.0f, 0.0f, 3.0f, 1.0f, AX_FMT_ENUM, false, k_amp_models, 4);
-    set_param(AX_BLOCK_AMP, 1, 2, 2,  "AMP BYP",0.0f,   0.0f,  1.0f, 1.0f, AX_FMT_BOOL, false, NULL, 0);
+    set_param(AX_BLOCK_AMP, 1, 1, 76, "OVERSM", 0.0f,   0.0f,  2.0f, 1.0f,  AX_FMT_ENUM, false, k_oversmp, 3);
+    set_param(AX_BLOCK_AMP, 1, 2, 2,  "BYPASS", 0.0f,   0.0f,  1.0f, 1.0f,  AX_FMT_BOOL, false, NULL, 0);
 
     /* GATE block (24..=34) */
     set_param(AX_BLOCK_GATE, 0, 0, 25, "THRESH",-48.0f,-90.0f,  0.0f, 1.0f, AX_FMT_DB,   false, NULL, 0);
@@ -752,6 +777,12 @@ static void adjust_param(uint8_t encoder, int8_t dir)
         return;
     }
 
+    if (g_active_block == AX_BLOCK_AMP && g_active_subpage == 0 && encoder == 0) {
+        /* Pot 1 on AMP Page 1 steps through real neural models on the Dwarf */
+        ax_emit_model_step(dir);
+        return;
+    }
+
     ax_param_t *p = &g_params[g_active_block][g_active_subpage][encoder];
     if (p->fmt == AX_FMT_LOCKED)
         return;
@@ -775,6 +806,13 @@ static void adjust_param(uint8_t encoder, int8_t dir)
     if (v < p->min_val) v = p->min_val;
     if (v > p->max_val) v = p->max_val;
     p->value = v;
+
+    if (g_active_block == AX_BLOCK_AMP && g_active_subpage == 0 && encoder == 2) {
+        if (g_amp_pot3_input)
+            g_amp_input_param.value = v;
+        else
+            g_amp_output_param.value = v;
+    }
 
     ax_emit_param(p->param_id, p->value);
     AX_print_screen();
@@ -849,8 +887,29 @@ void AX_enc_enter(uint8_t encoder)
         /* Safe Shift + Push resets parameter to canonical default */
         naveg_consume_shift();
         p->value = p->def_val;
+        if (g_active_block == AX_BLOCK_AMP && g_active_subpage == 0 && encoder == 2) {
+            if (g_amp_pot3_input)
+                g_amp_input_param.value = p->def_val;
+            else
+                g_amp_output_param.value = p->def_val;
+        }
         g_fine_mode[encoder] = false;
         ax_emit_param(p->param_id, p->value);
+        AX_print_screen();
+        return;
+    }
+
+    if (g_active_block == AX_BLOCK_AMP && g_active_subpage == 0 && encoder == 0) {
+        /* Pot 1 Push on AMP Page 1 advances to next neural model */
+        ax_emit_model_step(1);
+        return;
+    }
+
+    if (g_active_block == AX_BLOCK_AMP && g_active_subpage == 0 && encoder == 2) {
+        /* Pot 3 Push on AMP Page 1 toggles between OUTPUT and INPUT trim */
+        g_amp_pot3_input = !g_amp_pot3_input;
+        g_fine_mode[2] = false;
+        sync_amp_pot3_slot();
         AX_print_screen();
         return;
     }
@@ -1032,7 +1091,8 @@ static void sync_param_value(uint16_t id, float val)
     } else {
         int8_t byp_block = -1;
         if (id == 24)      byp_block = AX_BLOCK_GATE;
-        else if (id == 2)  byp_block = AX_BLOCK_EQ;
+        else if (id == 2)  byp_block = AX_BLOCK_AMP;
+        else if (id == 3)  byp_block = AX_BLOCK_EQ;
         else if (id == 16) byp_block = AX_BLOCK_CAB;
         else if (id == 40) byp_block = AX_BLOCK_DELAY;
         else if (id == 56) byp_block = AX_BLOCK_REVERB;
@@ -1044,6 +1104,27 @@ static void sync_param_value(uint16_t id, float val)
                 visible_changed = true;
                 led_changed = true;
             }
+        }
+    }
+
+    /* Keep dual-function AMP Pot 3 backing params (INPUT id=1, OUTPUT id=15) in sync */
+    if (id == 1) {
+        if (val < g_amp_input_param.min_val) val = g_amp_input_param.min_val;
+        if (val > g_amp_input_param.max_val) val = g_amp_input_param.max_val;
+        g_amp_input_param.value = val;
+        if (g_amp_pot3_input) {
+            sync_amp_pot3_slot();
+            if (g_active_block == AX_BLOCK_AMP && g_active_subpage == 0)
+                visible_changed = true;
+        }
+    } else if (id == 15) {
+        if (val < g_amp_output_param.min_val) val = g_amp_output_param.min_val;
+        if (val > g_amp_output_param.max_val) val = g_amp_output_param.max_val;
+        g_amp_output_param.value = val;
+        if (!g_amp_pot3_input) {
+            sync_amp_pot3_slot();
+            if (g_active_block == AX_BLOCK_AMP && g_active_subpage == 0)
+                visible_changed = true;
         }
     }
 
@@ -1074,9 +1155,9 @@ static void apply_model_input_size(uint8_t input_size)
             for (uint8_t e = 0; e < 3; e++) {
                 ax_param_t *p = &g_params[b][s][e];
                 if (p->param_id == 18) {
-                    p->fmt = (input_size >= 1) ? p->base_fmt : AX_FMT_LOCKED;
-                } else if (p->param_id == 19) {
                     p->fmt = (input_size >= 2) ? p->base_fmt : AX_FMT_LOCKED;
+                } else if (p->param_id == 19) {
+                    p->fmt = (input_size >= 3) ? p->base_fmt : AX_FMT_LOCKED;
                 }
             }
         }
@@ -1108,6 +1189,14 @@ void AX_handle_message(const char *msg)
         if (sp) {
             float val = (float)atof(sp + 1);
             sync_param_value((uint16_t)id, val);
+        }
+    } else if (strncmp(msg, "ax_mn ", 6) == 0) {
+        const char *name = msg + 6;
+        if (name[0] != '\0') {
+            strncpy(g_model_name, name, sizeof(g_model_name) - 1);
+            g_model_name[sizeof(g_model_name) - 1] = '\0';
+            if (!g_tuner_active && !g_block_picker_open)
+                AX_print_screen();
         }
     } else if (strncmp(msg, "ax_ms ", 6) == 0) {
         unsigned ms = (unsigned)atoi(msg + 6);
