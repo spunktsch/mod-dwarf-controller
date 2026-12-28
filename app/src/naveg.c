@@ -212,7 +212,7 @@ void exit_shift_menu(void)
     {
         case MODE_CONTROL:
             g_device_mode = MODE_CONTROL;
-            CM_set_state();
+            AX_set_state();
         break;
 
         case MODE_NAVIGATION:
@@ -1123,7 +1123,7 @@ void naveg_button_pressed(uint8_t button)
                         {
                             case MODE_CONTROL:
                                 g_device_mode = MODE_CONTROL;
-                                CM_set_state();
+                                AX_set_state();
                             break;
 
                             case MODE_NAVIGATION:
@@ -1138,7 +1138,7 @@ void naveg_button_pressed(uint8_t button)
 
                             case MODE_TOOL_MENU:
                                 g_device_mode = MODE_CONTROL;
-                                CM_set_state();
+                                AX_set_state();
                             break;
 
                             case MODE_BUILDER:
@@ -1223,23 +1223,43 @@ void naveg_button_released(uint8_t button)
 */
 }
 
+// Tracks whether the current Shift button press started in MODE_CONTROL
+static bool s_ax_shift_down_in_control = false;
+
 //used for the shift button
 void naveg_shift_pressed()
 {
     //cant enter shift menu from popup
-    if (g_device_mode == MODE_POPUP)
+    if (g_device_mode == MODE_POPUP) {
+        s_ax_shift_down_in_control = false;
         return;
+    }
 
     if (hardware_get_overlay_counter() != 0) {
+        s_ax_shift_down_in_control = false;
         hardware_force_overlay_off(0);
         return;
     }
 
-    if ((g_device_mode == MODE_NAVIGATION) && NM_check_grab_mode())
+    if ((g_device_mode == MODE_NAVIGATION) && NM_check_grab_mode()) {
+        s_ax_shift_down_in_control = false;
         return;
+    }
 
     if (g_device_mode == MODE_CONTROL) {
-        AX_shift_pressed();
+        // Defer AIDA-X Block Picker toggle until release so a Shift long-press
+        // can cleanly open the Dwarf Shift/Settings menu (SYSTEM UPGRADE, gains, WiFi).
+        s_ax_shift_down_in_control = true;
+        return;
+    }
+
+    s_ax_shift_down_in_control = false;
+
+    if (g_device_mode == MODE_SHIFT && shift_mode_active) {
+        shift_mode_active = false;
+        //always a chance we changed gains, send save
+        system_save_gains_cb(NULL, MENU_EV_ENTER);
+        exit_shift_menu();
         return;
     }
 
@@ -1262,9 +1282,8 @@ void naveg_shift_pressed()
         enter_shift_menu();
 }
 
-void naveg_shift_releaed()
+void naveg_shift_hold(void)
 {
-    //cant enter shift menu from popup
     if (g_device_mode == MODE_POPUP)
         return;
 
@@ -1273,10 +1292,38 @@ void naveg_shift_releaed()
         return;
     }
 
-    if (g_device_mode == MODE_CONTROL)
-        return;
+    if (g_device_mode == MODE_CONTROL && s_ax_shift_down_in_control) {
+        s_ax_shift_down_in_control = false;
+        shift_mode_active = true;
+        enter_shift_menu();
+    }
+}
 
-    if (!g_shift_latching) {
+void naveg_shift_releaed()
+{
+    //cant enter shift menu from popup
+    if (g_device_mode == MODE_POPUP) {
+        s_ax_shift_down_in_control = false;
+        return;
+    }
+
+    if (hardware_get_overlay_counter() != 0) {
+        s_ax_shift_down_in_control = false;
+        hardware_force_overlay_off(0);
+        return;
+    }
+
+    if (g_device_mode == MODE_CONTROL) {
+        if (s_ax_shift_down_in_control) {
+            s_ax_shift_down_in_control = false;
+            AX_shift_pressed();
+        }
+        return;
+    }
+
+    s_ax_shift_down_in_control = false;
+
+    if (!g_shift_latching && !shift_mode_active) {
         //always a chance we changed gains, send save
         system_save_gains_cb(NULL, MENU_EV_ENTER);
         exit_shift_menu();

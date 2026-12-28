@@ -396,6 +396,9 @@ static void actuators_task(void *pvParameters)
                 //shift button
                 else if (id == 6)
                 {
+                    if (BUTTON_HOLD(status))
+                        naveg_shift_hold();
+
                     if (BUTTON_PRESSED(status))
                         naveg_shift_pressed();
 
@@ -459,10 +462,7 @@ static void setup_task(void *pvParameters)
 {
     UNUSED_PARAM(pvParameters);
 
-    // draw AIDA-X OS start up splash
-    AX_draw_boot_splash();
-
-    // CLI initialization
+    // CLI initialization (must run first so hardware recovery Footswitch A + Knob 1 always takes priority)
     cli_init();
 
     // initialize the ui communication resources
@@ -483,6 +483,9 @@ static void setup_task(void *pvParameters)
 
     //post boot operations, will be deleted after being ran once after boot_cb is ran
     xTaskCreate(post_boot_task, TASK_NAME("post_boot"), 256, NULL, 1, NULL);
+
+    // draw AIDA-X OS start up splash only after recovery/CLI tasks are initialized
+    AX_draw_boot_splash();
 
     // actuators callbacks
     uint8_t i;

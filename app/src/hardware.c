@@ -546,6 +546,10 @@ void hardware_setup(void)
 
         // actuators pins configuration
         actuator_set_pins(hardware_actuators(BUTTON0 + i), BUTTON_PINS[i]);
+
+        // enable long-press on Shift button (BUTTON3) so Settings / SYSTEM UPGRADE remains reachable
+        if (i == 3)
+            actuator_set_prop(hardware_actuators(BUTTON0 + i), BUTTON_HOLD_TIME, DEFAULT_ENC_HOLD_TIME);
     }
 
     // default glcd brightness
