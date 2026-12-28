@@ -14,6 +14,7 @@
 #include "semphr.h"
 #include "protocol.h"
 #include "mode_control.h"
+#include "mode_aidax.h"
 #include "mode_navigation.h"
 #include "mode_popup.h"
 #include "mode_tools.h"
@@ -318,6 +319,9 @@ void naveg_init(void)
     //init builder mode
     BM_init();
 
+    //init native AIDA-X HMI
+    AX_init();
+
     g_device_mode = MODE_CONTROL;
     g_prev_device_mode = MODE_CONTROL;
     g_prev_shift_device_mode = MODE_CONTROL;
@@ -412,7 +416,7 @@ void naveg_ui_connection(uint8_t status)
                 default:
                     //enter control mode
                     g_device_mode = MODE_CONTROL;
-                    CM_set_state();
+                    AX_set_state();
                 break;
             }
         break;
@@ -421,7 +425,7 @@ void naveg_ui_connection(uint8_t status)
         case MODE_NAVIGATION:
             //enter control mode
             g_device_mode = MODE_CONTROL;
-            CM_set_state();
+            AX_set_state();
         break;
 
         case MODE_TOOL_FOOT:
@@ -441,8 +445,7 @@ void naveg_wait_for_ui(void)
     naveg_turn_off_leds();
     g_device_mode = MODE_CONTROL;
 
-    screen_clear();
-    screen_image(0, dwarf_logo);
+    AX_draw_boot_splash();
 }
 
 uint8_t naveg_ui_status(void)
@@ -469,7 +472,7 @@ void naveg_enc_enter(uint8_t encoder)
     switch(g_device_mode)
     {
         case MODE_CONTROL:
-            CM_toggle_control(encoder);
+            AX_enc_enter(encoder);
         break;
 
         case MODE_NAVIGATION:
@@ -585,8 +588,7 @@ void naveg_enc_down(uint8_t encoder)
     switch(g_device_mode)
     {
         case MODE_CONTROL:
-            //pass to control mode 
-            CM_inc_control(encoder);
+            AX_enc_up(encoder);
         break;
 
         case MODE_NAVIGATION:
@@ -687,8 +689,7 @@ void naveg_enc_up(uint8_t encoder)
     switch(g_device_mode)
     {
         case MODE_CONTROL:
-            //pass to control mode 
-            CM_dec_control(encoder);
+            AX_enc_down(encoder);
         break;
 
         case MODE_NAVIGATION:
@@ -796,17 +797,7 @@ void naveg_foot_change(uint8_t foot, uint8_t pressed)
     switch(g_device_mode)
     {
         case MODE_CONTROL:
-            //footswitch used for pages
-            if (foot == 2)
-            {
-                if (!pressed)
-                    change_actuator_page(1);
-            }
-            else 
-            {
-                //pass to control mode 
-                CM_foot_control_change(foot, pressed);
-            }
+            AX_foot_change(foot, pressed);
         break;
 
         case MODE_NAVIGATION:
@@ -1000,7 +991,12 @@ void naveg_foot_double_press(uint8_t foot)
     //TODO, handle this in a switch
     else if (foot == 2)
     {
-        if ((g_device_mode == MODE_CONTROL) || (g_device_mode == MODE_NAVIGATION)|| (g_device_mode == MODE_TOOL_MENU))
+        if (g_device_mode == MODE_CONTROL)
+        {
+            AX_toggle_tuner();
+            return;
+        }
+        if ((g_device_mode == MODE_NAVIGATION) || (g_device_mode == MODE_TOOL_MENU))
         {
             if (NM_check_grab_mode())
                 return;
@@ -1081,8 +1077,7 @@ void naveg_button_pressed(uint8_t button)
     switch(g_device_mode)
     {
         case MODE_CONTROL:
-            //pass to control mode 
-            CM_load_next_encoder_page(button);
+            AX_button_pressed(button);
         break;
 
         case MODE_NAVIGATION:
@@ -1243,6 +1238,11 @@ void naveg_shift_pressed()
     if ((g_device_mode == MODE_NAVIGATION) && NM_check_grab_mode())
         return;
 
+    if (g_device_mode == MODE_CONTROL) {
+        AX_shift_pressed();
+        return;
+    }
+
     if (g_shift_latching)
     {
         if (shift_mode_active)
@@ -1272,6 +1272,9 @@ void naveg_shift_releaed()
         hardware_force_overlay_off(0);
         return;
     }
+
+    if (g_device_mode == MODE_CONTROL)
+        return;
 
     if (!g_shift_latching) {
         //always a chance we changed gains, send save
@@ -1352,7 +1355,7 @@ void naveg_trigger_mode_change(uint8_t mode)
     switch(g_device_mode)
     {
         case MODE_CONTROL:
-            CM_set_state();
+            AX_set_state();
         break;
 
         case MODE_NAVIGATION:

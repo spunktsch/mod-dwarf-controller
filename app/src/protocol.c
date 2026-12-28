@@ -21,6 +21,7 @@
 #include "sys_comm.h"
 #include "mod-protocol.h"
 #include "mode_control.h"
+#include "mode_aidax.h"
 #include "mode_navigation.h"
 #include "mode_tools.h"
 #include "mode_builder.h"
@@ -1064,8 +1065,8 @@ void cb_boot(uint8_t serial_id, proto_t *proto)
     //set the current user profile
     system_update_menu_value(MENU_ID_CURRENT_PROFILE, atoi(proto->list[4]));
 
-    //after boot we are ready to print the control vieuw
-    CM_print_screen();
+    //after boot we are ready to print the native AIDA-X HMI
+    AX_set_state();
 
     g_device_booted = true;
 }

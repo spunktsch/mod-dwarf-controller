@@ -30,6 +30,7 @@
 #include "mode_navigation.h"
 #include "mode_builder.h"
 #include "mode_tools.h"
+#include "mode_aidax.h"
 #include "system.h"
 #include "LPC177x_8x.h"
 #include "memory_map.h"
@@ -453,9 +454,8 @@ static void setup_task(void *pvParameters)
 {
     UNUSED_PARAM(pvParameters);
 
-    // draw start up images
-    screen_image(0, dwarf_logo);
-    glcd_update(hardware_glcds(0));
+    // draw AIDA-X OS start up splash
+    AX_draw_boot_splash();
 
     // CLI initialization
     cli_init();
@@ -529,7 +529,11 @@ static void fault_screen(uint32_t *stack_frame, uint8_t in_task) {
     uint32_t pc  = stack_frame[6];
     //uint32_t psr = stack_frame[7];
 
+#ifdef MOD_HW_EMULATOR
+    uint32_t cfsr = 0;
+#else
     uint32_t cfsr = SCB->CFSR;
+#endif
     //uint32_t hfsr = SCB->HFSR;
 
     TaskHandle_t current_task = NULL;
@@ -569,12 +573,19 @@ static void fault_screen(uint32_t *stack_frame, uint8_t in_task) {
         glcd_text(glcd0, 0, 59, "Kernel", NULL, GLCD_BLACK);
     }
 
+#ifdef MOD_HW_EMULATOR
+    uint32_t bfar = 0;
+    uint32_t mmfar = 0;
+#else
+    uint32_t bfar = SCB->BFAR;
+    uint32_t mmfar = SCB->MMFAR;
+#endif
     if (cfsr & (1 << 15)) {
         strncpy(buffer, "BF:", 32);
-        int_to_hex_str(SCB->BFAR, buffer + strlen(buffer));
+        int_to_hex_str(bfar, buffer + strlen(buffer));
     } else {
         strncpy(buffer, "MF:", 32);
-        int_to_hex_str(SCB->MMFAR, buffer + strlen(buffer));
+        int_to_hex_str(mmfar, buffer + strlen(buffer));
     }
     glcd_text(glcd0, 41,59, buffer, NULL, GLCD_BLACK);
 
@@ -604,6 +615,7 @@ __attribute__((used, noreturn)) void HardFault_Analisys(uint32_t *stack_frame) {
     while(1);
 }
 
+#ifndef MOD_HW_EMULATOR
 /**
  * HardFault_Handler
  */
@@ -617,6 +629,7 @@ __attribute__((naked)) void HardFault_Handler(void) {
         "b HardFault_Analisys   \n"
     );
 }
+#endif
 
 // TODO: better error feedback for below functions
 void MemManage_Handler(void)
@@ -638,6 +651,7 @@ void UsageFault_Handler(void)
     while (1);
 }
 
+#ifndef MOD_HW_EMULATOR
 void vApplicationMallocFailedHook(void)
 {
     // not an exception: there is no stacked frame, build one with who asked for memory
@@ -653,6 +667,7 @@ void vApplicationMallocFailedHook(void)
 
     while(1);
 }
+#endif
 
 void vApplicationIdleHook(void)
 {
