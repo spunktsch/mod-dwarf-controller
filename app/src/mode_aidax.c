@@ -1004,6 +1004,35 @@ void AX_next_rig(int8_t delta)
 static void sync_param_value(uint16_t id, float val)
 {
     bool visible_changed = false;
+    bool led_changed = false;
+
+    /* Sync block & global bypass states (0.0 = active/enabled, 1.0 = bypassed) */
+    if (id == 17) {
+        bool bypassed = (val >= 0.5f);
+        if (g_global_bypass != bypassed) {
+            g_global_bypass = bypassed;
+            g_block_enabled[AX_BLOCK_AMP] = !bypassed;
+            visible_changed = true;
+            led_changed = true;
+        }
+    } else {
+        int8_t byp_block = -1;
+        if (id == 24)      byp_block = AX_BLOCK_GATE;
+        else if (id == 2)  byp_block = AX_BLOCK_EQ;
+        else if (id == 16) byp_block = AX_BLOCK_CAB;
+        else if (id == 40) byp_block = AX_BLOCK_DELAY;
+        else if (id == 56) byp_block = AX_BLOCK_REVERB;
+
+        if (byp_block >= 0) {
+            bool enabled = (val < 0.5f);
+            if (g_block_enabled[byp_block] != enabled) {
+                g_block_enabled[byp_block] = enabled;
+                visible_changed = true;
+                led_changed = true;
+            }
+        }
+    }
+
     for (uint8_t b = 0; b < AX_BLOCK_COUNT; b++) {
         for (uint8_t s = 0; s < 3; s++) {
             for (uint8_t e = 0; e < 3; e++) {
@@ -1018,6 +1047,8 @@ static void sync_param_value(uint16_t id, float val)
             }
         }
     }
+    if (led_changed)
+        AX_update_leds();
     if (visible_changed && !g_tuner_active && !g_block_picker_open)
         AX_print_screen();
 }
