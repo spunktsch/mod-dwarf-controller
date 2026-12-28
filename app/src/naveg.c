@@ -249,7 +249,7 @@ void exit_popup(void)
     switch(g_device_mode)
     {
         case MODE_CONTROL:
-            CM_set_state();
+            AX_set_state();
         break;
 
         case MODE_NAVIGATION:
@@ -265,7 +265,7 @@ void exit_popup(void)
         case MODE_SELFTEST:
         case MODE_TOOL_FOOT:
             g_device_mode = MODE_CONTROL;
-            CM_set_state();
+            AX_set_state();
         break;
 
         case MODE_BUILDER:
@@ -912,19 +912,8 @@ void naveg_foot_double_press(uint8_t foot)
         switch(g_device_mode)
         {
             case MODE_CONTROL:
-                //enter navigation mode
-                if (g_ui_connected)
-                {
-                    PM_launch_attention_overlay("\nPlease disconnect   the Web-ui to enter navigation mode", CM_print_screen);
-                    return;
-                }
-
-                exit_control_mode();
-
-                g_prev_device_mode = MODE_CONTROL;
-                g_device_mode = MODE_NAVIGATION;
-
-                NM_toggle_mode();
+                /* B+C chord toggles AIDA-X Rig Navigation (Prev/Next/Exit) */
+                AX_toggle_rig_nav();
             break;
 
             case MODE_NAVIGATION:
@@ -937,7 +926,7 @@ void naveg_foot_double_press(uint8_t foot)
                 g_device_mode = MODE_CONTROL;
                 g_prev_device_mode = MODE_NAVIGATION;
 
-                CM_set_state();
+                AX_set_state();
             break;
 
             case MODE_TOOL_FOOT:
@@ -993,6 +982,7 @@ void naveg_foot_double_press(uint8_t foot)
     {
         if (g_device_mode == MODE_CONTROL)
         {
+            /* A+B chord toggles AIDA-X Fullscreen Chromatic Tuner */
             AX_toggle_tuner();
             return;
         }
@@ -1017,7 +1007,7 @@ void naveg_foot_double_press(uint8_t foot)
             if (g_prev_device_mode == MODE_CONTROL)
             {
                 g_device_mode = MODE_CONTROL;
-                CM_set_state();
+                AX_set_state();
             }
             else if (g_prev_device_mode == MODE_TOOL_MENU)
             {
@@ -1151,9 +1141,9 @@ void naveg_button_pressed(uint8_t button)
                     if (!g_self_test_mode)
                         ledz_off(hardware_leds(6), WHITE);
 
-                    //back to control mode: the mod LED shows the access point again
+                    //back to control mode: restore AIDA-X LEDs
                     if (g_device_mode == MODE_CONTROL)
-                        CM_set_wifi_led();
+                        AX_update_leds();
                 break;
 
                 //not used, edit is in the pedalboard page
@@ -1225,6 +1215,17 @@ void naveg_button_released(uint8_t button)
 
 // Tracks whether the current Shift button press started in MODE_CONTROL
 static bool s_ax_shift_down_in_control = false;
+static bool s_ax_shift_consumed = false;
+
+bool naveg_is_shift_held(void)
+{
+    return s_ax_shift_down_in_control;
+}
+
+void naveg_consume_shift(void)
+{
+    s_ax_shift_consumed = true;
+}
 
 //used for the shift button
 void naveg_shift_pressed()
@@ -1232,28 +1233,42 @@ void naveg_shift_pressed()
     //cant enter shift menu from popup
     if (g_device_mode == MODE_POPUP) {
         s_ax_shift_down_in_control = false;
+        s_ax_shift_consumed = false;
         return;
     }
 
     if (hardware_get_overlay_counter() != 0) {
         s_ax_shift_down_in_control = false;
+        s_ax_shift_consumed = false;
         hardware_force_overlay_off(0);
         return;
     }
 
     if ((g_device_mode == MODE_NAVIGATION) && NM_check_grab_mode()) {
         s_ax_shift_down_in_control = false;
+        s_ax_shift_consumed = false;
         return;
     }
 
     if (g_device_mode == MODE_CONTROL) {
-        // Defer AIDA-X Block Picker toggle until release so a Shift long-press
-        // can cleanly open the Dwarf Shift/Settings menu (SYSTEM UPGRADE, gains, WiFi).
+        // Defer AIDA-X Block Picker toggle until release so:
+        //  - Shift long-press always opens original MOD SETTINGS directly
+        //  - Shift + Knob Push resets a parameter without opening the picker
         s_ax_shift_down_in_control = true;
+        s_ax_shift_consumed = false;
         return;
     }
 
     s_ax_shift_down_in_control = false;
+    s_ax_shift_consumed = false;
+
+    // Pressing Shift inside MOD SETTINGS exits cleanly back to AIDA-X Control Mode
+    if (g_device_mode == MODE_TOOL_MENU) {
+        system_save_gains_cb(NULL, MENU_EV_ENTER);
+        g_device_mode = MODE_CONTROL;
+        AX_set_state();
+        return;
+    }
 
     if (g_device_mode == MODE_SHIFT && shift_mode_active) {
         shift_mode_active = false;
@@ -1284,18 +1299,22 @@ void naveg_shift_pressed()
 
 void naveg_shift_hold(void)
 {
-    if (g_device_mode == MODE_POPUP)
+    if (g_device_mode == MODE_SELFTEST || g_device_mode == MODE_POPUP)
         return;
 
     if (hardware_get_overlay_counter() != 0) {
         hardware_force_overlay_off(0);
-        return;
     }
 
-    if (g_device_mode == MODE_CONTROL && s_ax_shift_down_in_control) {
+    // Long-pressing Shift from any AIDA-X screen always opens original MOD SETTINGS directly
+    if (g_device_mode != MODE_TOOL_MENU) {
         s_ax_shift_down_in_control = false;
-        shift_mode_active = true;
-        enter_shift_menu();
+        s_ax_shift_consumed = true;
+        shift_mode_active = false;
+        g_prev_shift_device_mode = MODE_CONTROL;
+        AX_close_overlays();
+        g_device_mode = MODE_TOOL_MENU;
+        TM_launch_tool(TOOL_MENU);
     }
 }
 
@@ -1304,24 +1323,29 @@ void naveg_shift_releaed()
     //cant enter shift menu from popup
     if (g_device_mode == MODE_POPUP) {
         s_ax_shift_down_in_control = false;
+        s_ax_shift_consumed = false;
         return;
     }
 
     if (hardware_get_overlay_counter() != 0) {
         s_ax_shift_down_in_control = false;
+        s_ax_shift_consumed = false;
         hardware_force_overlay_off(0);
         return;
     }
 
     if (g_device_mode == MODE_CONTROL) {
-        if (s_ax_shift_down_in_control) {
-            s_ax_shift_down_in_control = false;
+        bool should_toggle_picker = (s_ax_shift_down_in_control && !s_ax_shift_consumed);
+        s_ax_shift_down_in_control = false;
+        s_ax_shift_consumed = false;
+        if (should_toggle_picker) {
             AX_shift_pressed();
         }
         return;
     }
 
     s_ax_shift_down_in_control = false;
+    s_ax_shift_consumed = false;
 
     if (!g_shift_latching && !shift_mode_active) {
         //always a chance we changed gains, send save
