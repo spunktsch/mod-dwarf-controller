@@ -92,6 +92,7 @@ static ax_param_t g_params[AX_BLOCK_COUNT][3][3];
 static bool g_block_enabled[AX_BLOCK_COUNT];
 static bool g_global_bypass;
 static ax_block_t g_active_block;
+static ax_block_t g_picker_cursor;
 static uint8_t g_active_subpage;
 static uint8_t g_rig_index;
 static char g_rig_name[20];
@@ -281,6 +282,7 @@ void AX_init(void)
 
     g_global_bypass     = false;
     g_active_block      = AX_BLOCK_AMP;
+    g_picker_cursor     = AX_BLOCK_AMP;
     g_active_subpage    = 0;
     g_rig_index         = 1;
     strncpy(g_rig_name, "CALIFORNIA CLN", sizeof(g_rig_name) - 1);
@@ -591,31 +593,79 @@ static void draw_rig_nav_screen(glcd_t *disp)
     glcd_update(disp);
 }
 
+static void draw_corner_brackets(glcd_t *disp, uint8_t x, uint8_t y, uint8_t w, uint8_t h)
+{
+    const uint8_t t = 4;
+    const uint8_t rx = (uint8_t)(x + w - 1);
+    const uint8_t by = (uint8_t)(y + h - 1);
+    /* Top-left */
+    glcd_hline(disp, x, y, t, GLCD_BLACK);
+    glcd_vline(disp, x, y, t, GLCD_BLACK);
+    /* Top-right */
+    glcd_hline(disp, (uint8_t)(rx - t + 1), y, t, GLCD_BLACK);
+    glcd_vline(disp, rx, y, t, GLCD_BLACK);
+    /* Bottom-left */
+    glcd_hline(disp, x, by, t, GLCD_BLACK);
+    glcd_vline(disp, x, (uint8_t)(by - t + 1), t, GLCD_BLACK);
+    /* Bottom-right */
+    glcd_hline(disp, (uint8_t)(rx - t + 1), by, t, GLCD_BLACK);
+    glcd_vline(disp, rx, (uint8_t)(by - t + 1), t, GLCD_BLACK);
+}
+
+static void draw_chain_arrow(glcd_t *disp, uint8_t x, uint8_t cy)
+{
+    glcd_hline(disp, x, cy, 4, GLCD_BLACK);
+    glcd_pixel(disp, (uint8_t)(x + 2), (uint8_t)(cy - 1), GLCD_BLACK);
+    glcd_pixel(disp, (uint8_t)(x + 2), (uint8_t)(cy + 1), GLCD_BLACK);
+}
+
 static void draw_block_picker_screen(glcd_t *disp)
 {
     glcd_clear(disp, GLCD_WHITE);
 
+    char pos_buf[8];
+    snprintf(pos_buf, sizeof(pos_buf), "%u/%u", (unsigned)(g_picker_cursor + 1), (unsigned)AX_BLOCK_COUNT);
     glcd_text(disp, 3, 1, "SIGNAL CHAIN", Terminal5x7, GLCD_BLACK);
-    glcd_text(disp, 100, 2, "SHIFT", Terminal3x5, GLCD_BLACK);
+    glcd_text(disp, 110, 2, pos_buf, Terminal3x5, GLCD_BLACK);
     glcd_rect_invert(disp, 0, 0, 128, 10);
 
     for (uint8_t i = 0; i < AX_BLOCK_COUNT; i++) {
         uint8_t col = (uint8_t)(i % 3);
         uint8_t row = (uint8_t)(i / 3);
-        uint8_t x = (uint8_t)(2 + col * 42);
-        uint8_t y = (uint8_t)(13 + row * 21);
-        uint8_t w = 40;
+        uint8_t x = (uint8_t)(2 + col * 43);
+        uint8_t y = (uint8_t)(13 + row * 22);
+        uint8_t w = 38;
         uint8_t h = 18;
-        bool focused = (i == (uint8_t)g_active_block);
+        bool focused = (i == (uint8_t)g_picker_cursor);
+        bool enabled = g_block_enabled[i];
+        bool is_current = (i == (uint8_t)g_active_block);
 
         draw_text_centered(disp, x, w, (uint8_t)(y + 2), k_block_full[i], Terminal5x7, GLCD_BLACK);
-        draw_text_centered(disp, x, w, (uint8_t)(y + 11), g_block_enabled[i] ? "ON" : "BYP", Terminal3x5, GLCD_BLACK);
+        draw_text_centered(disp, x, w, (uint8_t)(y + 11), enabled ? "ON" : "BYP", Terminal3x5, GLCD_BLACK);
+
+        /* Subtle 2x2 corner dot marks the currently open block when browsing away */
+        if (is_current && !focused) {
+            glcd_rect_fill(disp, (uint8_t)(x + 2), (uint8_t)(y + 2), 2, 2, GLCD_BLACK);
+        }
+
         if (focused) {
             glcd_rect_invert(disp, x, y, w, h);
-        } else {
+        } else if (enabled) {
             glcd_rect(disp, x, y, w, h, GLCD_BLACK);
+        } else {
+            draw_corner_brackets(disp, x, y, w, h);
+        }
+
+        /* Draw signal-flow arrow to next block in row */
+        if (col < 2) {
+            draw_chain_arrow(disp, (uint8_t)(x + w + 1), (uint8_t)(y + h / 2));
         }
     }
+
+    /* Subtle row-to-row signal-flow bridge between row 0 (EQ) and row 1 (CAB) */
+    glcd_vline(disp, 107, 31, 2, GLCD_BLACK);
+    glcd_hline(disp, 21, 33, 87, GLCD_BLACK);
+    glcd_vline(disp, 21, 33, 2, GLCD_BLACK);
 
     draw_text_centered(disp, 0, 128, 57, "K1:OPEN  K2:BYP  K3/SHFT:EXIT", Terminal3x5, GLCD_BLACK);
     glcd_update(disp);
@@ -642,13 +692,20 @@ void AX_update_leds(void)
     else
         ledz_on(hardware_leds(AX_LED_MOD), GREEN);
 
-    uint8_t blk_col = k_block_led_color[g_active_block];
-    for (uint8_t i = 0; i < 3; i++) {
-        ledz_t *led = hardware_leds((uint8_t)(AX_LED_KNOB_1 + i));
-        if (g_params[g_active_block][g_active_subpage][i].fmt == AX_FMT_LOCKED || !g_block_enabled[g_active_block])
-            ledz_off(led, WHITE);
-        else
-            ledz_on(led, blk_col);
+    if (g_block_picker_open) {
+        /* Picker LEDs mirror the 3 knob actions: K1=focused block color, K2=ON/BYP, K3=off */
+        ledz_on(hardware_leds(AX_LED_KNOB_1), k_block_led_color[g_picker_cursor]);
+        ledz_on(hardware_leds(AX_LED_KNOB_2), g_block_enabled[g_picker_cursor] ? GREEN : RED);
+        ledz_off(hardware_leds(AX_LED_KNOB_3), WHITE);
+    } else {
+        uint8_t blk_col = k_block_led_color[g_active_block];
+        for (uint8_t i = 0; i < 3; i++) {
+            ledz_t *led = hardware_leds((uint8_t)(AX_LED_KNOB_1 + i));
+            if (g_params[g_active_block][g_active_subpage][i].fmt == AX_FMT_LOCKED || !g_block_enabled[g_active_block])
+                ledz_off(led, WHITE);
+            else
+                ledz_on(led, blk_col);
+        }
     }
 
     if (!g_global_bypass)
@@ -767,12 +824,11 @@ static void adjust_param(uint8_t encoder, int8_t dir)
     }
 
     if (g_block_picker_open) {
-        /* Any knob scrolls through all 6 blocks */
-        int8_t next = (int8_t)g_active_block + dir;
+        /* Non-destructive cursor scroll through all 6 blocks */
+        int8_t next = (int8_t)g_picker_cursor + dir;
         if (next < 0) next = AX_BLOCK_COUNT - 1;
         if (next >= AX_BLOCK_COUNT) next = 0;
-        g_active_block = (ax_block_t)next;
-        g_active_subpage = 0;
+        g_picker_cursor = (ax_block_t)next;
         AX_print_screen();
         return;
     }
@@ -830,14 +886,8 @@ void AX_enc_down(uint8_t encoder)
 
 static void picker_toggle_focused_bypass(void)
 {
-    if (g_active_block == AX_BLOCK_AMP) {
-        g_global_bypass = !g_global_bypass;
-        g_block_enabled[AX_BLOCK_AMP] = !g_global_bypass;
-        ax_emit_bypass((uint8_t)AX_BLOCK_AMP, !g_global_bypass);
-    } else {
-        g_block_enabled[g_active_block] = !g_block_enabled[g_active_block];
-        ax_emit_bypass((uint8_t)g_active_block, g_block_enabled[g_active_block]);
-    }
+    g_block_enabled[g_picker_cursor] = !g_block_enabled[g_picker_cursor];
+    ax_emit_bypass((uint8_t)g_picker_cursor, g_block_enabled[g_picker_cursor]);
     AX_update_leds();
     AX_print_screen();
 }
@@ -864,7 +914,8 @@ void AX_enc_enter(uint8_t encoder)
 
     if (g_block_picker_open) {
         if (encoder == 0) {
-            /* K1 Push: open the currently focused block */
+            /* K1 Push: commit cursor and open the focused block */
+            g_active_block = g_picker_cursor;
             g_active_subpage = 0;
             g_block_picker_open = false;
             AX_print_screen();
@@ -872,7 +923,7 @@ void AX_enc_enter(uint8_t encoder)
             /* K2 Push: toggle bypass on the focused block */
             picker_toggle_focused_bypass();
         } else {
-            /* K3 Push: exit Signal Chain picker */
+            /* K3 Push: cancel and return to previously active block */
             g_block_picker_open = false;
             AX_print_screen();
         }
@@ -944,13 +995,9 @@ void AX_button_pressed(uint8_t button)
     }
 
     if (g_block_picker_open) {
-        /* Subpage I..III jump directly to bottom row (CAB, DELAY, REVERB) */
-        if (button < 3) {
-            g_active_block = (ax_block_t)(3 + button);
-            g_active_subpage = 0;
-            g_block_picker_open = false;
-            AX_print_screen();
-        }
+        /* Consistent exit: subpage buttons close Signal Chain without mutating active block */
+        g_block_picker_open = false;
+        AX_print_screen();
         return;
     }
 
@@ -1044,6 +1091,9 @@ void AX_shift_pressed(void)
         return;
     }
     g_block_picker_open = !g_block_picker_open;
+    if (g_block_picker_open) {
+        g_picker_cursor = g_active_block;
+    }
     AX_print_screen();
 }
 
@@ -1144,7 +1194,7 @@ static void sync_param_value(uint16_t id, float val)
     }
     if (led_changed)
         AX_update_leds();
-    if (visible_changed && !g_tuner_active && !g_block_picker_open)
+    if (visible_changed && !g_tuner_active && (!g_block_picker_open || led_changed))
         AX_print_screen();
 }
 
