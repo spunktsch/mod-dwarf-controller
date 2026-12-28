@@ -615,8 +615,7 @@ static void draw_corner_brackets(glcd_t *disp, uint8_t x, uint8_t y, uint8_t w, 
 static void draw_chain_arrow(glcd_t *disp, uint8_t x, uint8_t cy)
 {
     glcd_hline(disp, x, cy, 4, GLCD_BLACK);
-    glcd_pixel(disp, (uint8_t)(x + 2), (uint8_t)(cy - 1), GLCD_BLACK);
-    glcd_pixel(disp, (uint8_t)(x + 2), (uint8_t)(cy + 1), GLCD_BLACK);
+    glcd_vline(disp, (uint8_t)(x + 2), (uint8_t)(cy - 1), 3, GLCD_BLACK);
 }
 
 static void draw_block_picker_screen(glcd_t *disp)
