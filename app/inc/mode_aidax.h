@@ -28,6 +28,7 @@ void AX_foot_change(uint8_t foot, uint8_t pressed);
 void AX_shift_pressed(void);
 void AX_toggle_tuner(void);
 void AX_next_rig(int8_t delta);
+void AX_handle_message(const char *msg);
 
 bool AX_is_tuner_active(void);
 

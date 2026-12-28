@@ -224,6 +224,11 @@ static void webgui_procotol_task(void *pvParameters)
         // the next message to arrive, which may be never if what waits is the answer we are blocked on.
         while ((msg_size = ringbuff_read_until(rb, g_comm_msg_buffer, WEBGUI_COMM_RX_BUFF_SIZE, 0)) > 0)
         {
+            if (msg_size >= 3 && strncmp((const char *)g_comm_msg_buffer, "ax_", 3) == 0)
+            {
+                AX_handle_message((const char *)g_comm_msg_buffer);
+                continue;
+            }
             msg_t msg;
             msg.sender_id = WEBGUI_SERIAL;
             msg.data = (char *) g_comm_msg_buffer;
