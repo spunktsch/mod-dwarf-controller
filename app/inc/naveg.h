@@ -103,6 +103,8 @@ void naveg_button_released(uint8_t button);
 void naveg_shift_pressed();
 void naveg_shift_hold(void);
 void naveg_shift_releaed();
+bool naveg_is_shift_held(void);
+void naveg_consume_shift(void);
 uint8_t naveg_dialog_status(void);
 uint8_t naveg_dialog(char *msg);
 void naveg_release_dialog_semaphore(void);

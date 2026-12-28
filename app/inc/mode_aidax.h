@@ -26,7 +26,9 @@ void AX_enc_enter(uint8_t encoder);
 void AX_button_pressed(uint8_t button);
 void AX_foot_change(uint8_t foot, uint8_t pressed);
 void AX_shift_pressed(void);
+void AX_close_overlays(void);
 void AX_toggle_tuner(void);
+void AX_toggle_rig_nav(void);
 void AX_next_rig(int8_t delta);
 void AX_handle_message(const char *msg);
 

@@ -27,6 +27,7 @@
 #include "ui_comm.h"
 #include "sys_comm.h"
 #include "mode_control.h"
+#include "mode_aidax.h"
 #include "mode_tools.h"
 #include "system.h"
 #include "widget_area.h"
@@ -2086,11 +2087,8 @@ void CM_update_wifi_indicator(void)
     if (naveg_get_current_mode() != MODE_CONTROL)
         return;
 
-    CM_set_wifi_led();
-
-    //the title is drawn again when the overlay closes
-    if (!hardware_get_overlay_counter())
-        screen_tittle(-1);
+    /* Preserve native AIDA-X HMI header & LEDs instead of drawing legacy MOD DEFAULT title */
+    AX_print_screen();
 }
 
 void CM_print_screen(void)

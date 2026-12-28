@@ -1,9 +1,12 @@
 #include "mode_aidax.h"
 #include "hardware.h"
+#include "naveg.h"
 #include "glcd.h"
 #include "fonts.h"
 #include "ledz.h"
 #include "ui_comm.h"
+#include "FreeRTOS.h"
+#include "task.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,6 +79,15 @@ static const uint8_t k_block_led_color[AX_BLOCK_COUNT] = {
     MAGENTA  /* REVERB */
 };
 
+static const uint8_t k_block_subpages[AX_BLOCK_COUNT] = {
+    3, /* GATE */
+    2, /* AMP */
+    3, /* EQ */
+    2, /* CAB */
+    3, /* DELAY */
+    3  /* REVERB */
+};
+
 /* 6 blocks x 3 subpages x 3 encoders */
 static ax_param_t g_params[AX_BLOCK_COUNT][3][3];
 static bool g_block_enabled[AX_BLOCK_COUNT];
@@ -85,6 +97,7 @@ static uint8_t g_active_subpage;
 static uint8_t g_rig_index;
 static char g_rig_name[20];
 static bool g_block_picker_open;
+static bool g_rig_nav_open;
 static bool g_tuner_active;
 static bool g_tuner_mute;
 static int8_t g_tuner_cents;
@@ -93,6 +106,11 @@ static char g_tuner_note[8];
 static uint8_t g_meter_in_pct;
 static uint8_t g_meter_out_pct;
 static bool g_meter_clip;
+static bool g_fine_mode[3];
+static TickType_t g_last_enc_tick[3];
+static int8_t g_last_enc_dir[3];
+static bool g_foot_held[3];
+static bool g_foot_chord_used;
 
 static void ax_emit(const char *line)
 {
@@ -251,6 +269,7 @@ void AX_init(void)
     g_rig_index         = 1;
     strncpy(g_rig_name, "CALIFORNIA CLN", sizeof(g_rig_name) - 1);
     g_block_picker_open = false;
+    g_rig_nav_open      = false;
     g_tuner_active      = false;
     g_tuner_mute        = true;
     g_tuner_cents       = 0;
@@ -259,19 +278,21 @@ void AX_init(void)
     g_meter_in_pct      = 0;
     g_meter_out_pct     = 0;
     g_meter_clip        = false;
+    memset(g_fine_mode, 0, sizeof(g_fine_mode));
+    memset(g_last_enc_tick, 0, sizeof(g_last_enc_tick));
+    memset(g_last_enc_dir, 0, sizeof(g_last_enc_dir));
+    memset(g_foot_held, 0, sizeof(g_foot_held));
+    g_foot_chord_used   = false;
 
-    /* AMP block — canonical aidadx_core IDs */
+    /* AMP block (2 subpages: Front Plate + Model/Power) */
     set_param(AX_BLOCK_AMP, 0, 0, 1,  "INPUT",  0.0f, -12.0f, 12.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
     set_param(AX_BLOCK_AMP, 0, 1, 18, "PARAM1", 0.62f,  0.0f,  1.0f, 0.02f,AX_FMT_PCT,  false, NULL, 0);
     set_param(AX_BLOCK_AMP, 0, 2, 15, "OUTPUT", 0.0f, -15.0f, 15.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
 
-    set_param(AX_BLOCK_AMP, 1, 0, 5,  "BASS",   1.5f,  -8.0f,  8.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
-    set_param(AX_BLOCK_AMP, 1, 1, 7,  "MID",   -0.5f,  -8.0f,  8.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
-    set_param(AX_BLOCK_AMP, 1, 2, 11, "TREBLE", 2.0f,  -8.0f,  8.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
-
-    set_param(AX_BLOCK_AMP, 2, 0, 13, "DEPTH",  0.5f,  -8.0f,  8.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
-    set_param(AX_BLOCK_AMP, 2, 1, 14, "PRES",   1.0f,  -8.0f,  8.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
-    set_param(AX_BLOCK_AMP, 2, 2, AX_PARAM_NONE, "MODEL", 0.0f, 0.0f, 3.0f, 1.0f, AX_FMT_ENUM, false, k_amp_models, 4);
+    set_param(AX_BLOCK_AMP, 1, 0, 19, "PARAM2", 0.50f,  0.0f,  1.0f, 0.02f,AX_FMT_PCT,  false, NULL, 0);
+    g_params[AX_BLOCK_AMP][1][0].fmt = AX_FMT_LOCKED;
+    set_param(AX_BLOCK_AMP, 1, 1, AX_PARAM_NONE, "MODEL", 0.0f, 0.0f, 3.0f, 1.0f, AX_FMT_ENUM, false, k_amp_models, 4);
+    set_param(AX_BLOCK_AMP, 1, 2, 2,  "AMP BYP",0.0f,   0.0f,  1.0f, 1.0f, AX_FMT_BOOL, false, NULL, 0);
 
     /* GATE block (24..=34) */
     set_param(AX_BLOCK_GATE, 0, 0, 25, "THRESH",-48.0f,-90.0f,  0.0f, 1.0f, AX_FMT_DB,   false, NULL, 0);
@@ -286,34 +307,27 @@ void AX_init(void)
     set_param(AX_BLOCK_GATE, 2, 1, 34, "LOOKAH",  1.0f,  0.0f,  1.0f, 1.0f, AX_FMT_BOOL, false, NULL, 0);
     set_param(AX_BLOCK_GATE, 2, 2, 24, "BYPASS",  0.0f,  0.0f,  1.0f, 1.0f, AX_FMT_BOOL, false, NULL, 0);
 
-    /* EQ Fine-Tune block */
-    set_param(AX_BLOCK_EQ, 0, 0, 6,  "BFREQ",  305.0f,  75.0f, 600.0f, 15.0f, AX_FMT_HZ,   false, NULL, 0);
-    set_param(AX_BLOCK_EQ, 0, 1, 8,  "MFREQ",  750.0f, 150.0f,5000.0f, 50.0f, AX_FMT_HZ,   false, NULL, 0);
-    set_param(AX_BLOCK_EQ, 0, 2, 12, "TFREQ", 2000.0f,1000.0f,4000.0f,100.0f, AX_FMT_HZ,   false, NULL, 0);
+    /* EQ block (3 subpages: Tone Stack + Power/Pos + Fine-Tune Freqs) */
+    set_param(AX_BLOCK_EQ, 0, 0, 5,  "BASS",    1.5f,  -8.0f,  8.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
+    set_param(AX_BLOCK_EQ, 0, 1, 7,  "MID",    -0.5f,  -8.0f,  8.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
+    set_param(AX_BLOCK_EQ, 0, 2, 11, "TREBLE",  2.0f,  -8.0f,  8.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
 
-    set_param(AX_BLOCK_EQ, 1, 0, 9,  "MID Q",    0.7f,   0.2f,   5.0f,  0.1f, AX_FMT_Q,    false, NULL, 0);
-    set_param(AX_BLOCK_EQ, 1, 1, 10, "MTYPE",    0.0f,   0.0f,   1.0f,  1.0f, AX_FMT_ENUM, false, k_mid_type, 2);
-    set_param(AX_BLOCK_EQ, 1, 2, 4,  "EQ POS",   0.0f,   0.0f,   1.0f,  1.0f, AX_FMT_ENUM, false, k_eq_pos, 2);
+    set_param(AX_BLOCK_EQ, 1, 0, 13, "DEPTH",   0.5f,  -8.0f,  8.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
+    set_param(AX_BLOCK_EQ, 1, 1, 14, "PRES",    1.0f,  -8.0f,  8.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
+    set_param(AX_BLOCK_EQ, 1, 2, 4,  "EQ POS",  0.0f,   0.0f,  1.0f, 1.0f, AX_FMT_ENUM, false, k_eq_pos, 2);
 
-    set_param(AX_BLOCK_EQ, 2, 0, 0,  "A-ALIAS", 66.0f,   0.0f, 100.0f,  2.0f, AX_FMT_PCT,  false, NULL, 0);
-    set_param(AX_BLOCK_EQ, 2, 1, 20, "DC BLK",   1.0f,   0.0f,   1.0f,  1.0f, AX_FMT_BOOL, false, NULL, 0);
-    set_param(AX_BLOCK_EQ, 2, 2, 19, "PARAM2",   0.5f,   0.0f,   1.0f,  0.02f,AX_FMT_PCT,  false, NULL, 0);
-    g_params[AX_BLOCK_EQ][2][2].fmt = AX_FMT_LOCKED;
+    set_param(AX_BLOCK_EQ, 2, 0, 6,  "BFREQ", 305.0f,  75.0f, 600.0f, 15.0f, AX_FMT_HZ, false, NULL, 0);
+    set_param(AX_BLOCK_EQ, 2, 1, 8,  "MFREQ", 750.0f, 150.0f,5000.0f, 50.0f, AX_FMT_HZ, false, NULL, 0);
+    set_param(AX_BLOCK_EQ, 2, 2, 12, "TFREQ",2000.0f,1000.0f,4000.0f,100.0f, AX_FMT_HZ, false, NULL, 0);
 
-    /* CAB block */
+    /* CAB block (2 subpages: IR/Bypass + Cut/DC) */
     set_param(AX_BLOCK_CAB, 0, 0, AX_PARAM_NONE, "CAB IR", 0.0f, 0.0f, 3.0f, 1.0f, AX_FMT_ENUM, false, k_cab_irs, 4);
     set_param(AX_BLOCK_CAB, 0, 1, 16, "CAB BYP", 0.0f,  0.0f,  1.0f, 1.0f, AX_FMT_BOOL, false, NULL, 0);
-    set_param(AX_BLOCK_CAB, 0, 2, 4,  "EQ POS",  0.0f,  0.0f,  1.0f, 1.0f, AX_FMT_ENUM, false, k_eq_pos, 2);
+    set_param(AX_BLOCK_CAB, 0, 2, 15, "OUTPUT",  0.0f,-15.0f, 15.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
 
     set_param(AX_BLOCK_CAB, 1, 0, 48, "LOCUT",  120.0f, 20.0f,2000.0f,20.0f, AX_FMT_HZ,   false, NULL, 0);
     set_param(AX_BLOCK_CAB, 1, 1, 49, "HICUT", 6500.0f,800.0f,20000.0f,250.0f,AX_FMT_HZ,  false, NULL, 0);
-    set_param(AX_BLOCK_CAB, 1, 2, 15, "OUTPUT",   0.0f,-15.0f, 15.0f, 0.5f, AX_FMT_DB,   true,  NULL, 0);
-
-    set_param(AX_BLOCK_CAB, 2, 0, AX_PARAM_NONE, "CAB IR", 0.0f, 0.0f, 3.0f, 1.0f, AX_FMT_ENUM, false, k_cab_irs, 4);
-    set_param(AX_BLOCK_CAB, 2, 1, 18, "PARAM1", 0.5f,  0.0f,  1.0f, 0.02f, AX_FMT_PCT, false, NULL, 0);
-    set_param(AX_BLOCK_CAB, 2, 2, 19, "PARAM2", 0.5f,  0.0f,  1.0f, 0.02f, AX_FMT_PCT, false, NULL, 0);
-    g_params[AX_BLOCK_CAB][2][1].fmt = AX_FMT_LOCKED;
-    g_params[AX_BLOCK_CAB][2][2].fmt = AX_FMT_LOCKED;
+    set_param(AX_BLOCK_CAB, 1, 2, 20, "DC BLK",   1.0f,  0.0f,  1.0f, 1.0f, AX_FMT_BOOL, false, NULL, 0);
 
     /* DELAY block (40..=55) */
     set_param(AX_BLOCK_DELAY, 0, 0, 47, "MIX",   28.0f,  0.0f, 100.0f,  2.0f, AX_FMT_PCT,  false, NULL, 0);
@@ -434,9 +448,14 @@ static void draw_encoder_cell(glcd_t *disp, uint8_t col, const ax_param_t *p)
             glcd_rect_fill(disp, (uint8_t)(gx + 1), (uint8_t)(gy + 2), fw, (uint8_t)(gh - 4), GLCD_BLACK);
     }
 
-    char val_buf[12];
+    char val_buf[16];
     format_param_value(p, val_buf, sizeof(val_buf));
     draw_text_centered(disp, (uint8_t)(x + 1), (uint8_t)(w - 2), (uint8_t)(y + 23), val_buf, Terminal5x7, GLCD_BLACK);
+
+    /* Fine-step mode badge in top-right corner of cell */
+    if (g_fine_mode[col] && p->fmt != AX_FMT_BOOL && p->fmt != AX_FMT_ENUM) {
+        glcd_text(disp, (uint8_t)(x + w - 6), (uint8_t)(y + 2), "F", Terminal3x5, GLCD_BLACK);
+    }
 }
 
 static void draw_signal_chain_strip(glcd_t *disp)
@@ -448,8 +467,11 @@ static void draw_signal_chain_strip(glcd_t *disp)
         bool enabled = g_block_enabled[i];
 
         draw_text_centered(disp, x, w, 48, k_block_short[i], Terminal3x5, GLCD_BLACK);
-        if (focused) {
+        if (focused && enabled) {
             glcd_rect_invert(disp, x, 47, w, 7);
+        } else if (focused && !enabled) {
+            /* Distinct outline box for focused + bypassed block (never looks active) */
+            glcd_rect(disp, x, 47, w, 7, GLCD_BLACK);
         } else if (enabled) {
             glcd_hline(disp, (uint8_t)(x + 3), 54, (uint8_t)(w - 6), GLCD_BLACK);
         }
@@ -518,12 +540,29 @@ static void draw_tuner_screen(glcd_t *disp)
 
     bool locked = (g_tuner_cents >= -2 && g_tuner_cents <= 2);
     if (locked) {
-        draw_text_centered(disp, 34, 60, 55, "IN TUNE", Terminal3x5, GLCD_BLACK);
-        glcd_rect_invert(disp, 34, 53, 60, 9);
-    } else {
-        draw_text_centered(disp, 0, 128, 55, "A+B EXIT  K1:MUTE", Terminal3x5, GLCD_BLACK);
+        glcd_rect_invert(disp, 44, 14, 40, 18);
     }
+    /* Always keep exit/mute hint visible even when locked in tune */
+    draw_text_centered(disp, 0, 128, 55, locked ? "IN TUNE  A+B:EXIT" : "A+B:EXIT  K1:MUTE", Terminal3x5, GLCD_BLACK);
 
+    glcd_update(disp);
+}
+
+static void draw_rig_nav_screen(glcd_t *disp)
+{
+    glcd_clear(disp, GLCD_WHITE);
+
+    glcd_text(disp, 3, 1, "RIG SELECT", Terminal5x7, GLCD_BLACK);
+    glcd_text(disp, 98, 2, "B+C", Terminal3x5, GLCD_BLACK);
+    glcd_rect_invert(disp, 0, 0, 128, 10);
+
+    char idx_buf[8];
+    snprintf(idx_buf, sizeof(idx_buf), "RIG %02u", (unsigned)g_rig_index);
+    draw_text_centered(disp, 4, 120, 18, idx_buf, Terminal5x7, GLCD_BLACK);
+    glcd_rect(disp, 4, 28, 120, 18, GLCD_BLACK);
+    draw_text_centered(disp, 6, 116, 33, g_rig_name, Terminal5x7, GLCD_BLACK);
+
+    draw_text_centered(disp, 0, 128, 55, "B:PREV  C:NEXT  A:EXIT", Terminal3x5, GLCD_BLACK);
     glcd_update(disp);
 }
 
@@ -553,7 +592,7 @@ static void draw_block_picker_screen(glcd_t *disp)
         }
     }
 
-    draw_text_centered(disp, 0, 128, 57, "K1:SELECT  K2:BYP  SHFT:OK", Terminal3x5, GLCD_BLACK);
+    draw_text_centered(disp, 0, 128, 57, "K1-3:TOP  I-III:BOT  SHFT:OK", Terminal3x5, GLCD_BLACK);
     glcd_update(disp);
 }
 
@@ -605,10 +644,19 @@ void AX_update_leds(void)
 
 void AX_print_screen(void)
 {
+    if (naveg_get_current_mode() != MODE_CONTROL)
+        return;
+
     glcd_t *disp = hardware_glcds(0);
 
     if (g_tuner_active) {
         draw_tuner_screen(disp);
+        AX_update_leds();
+        return;
+    }
+
+    if (g_rig_nav_open) {
+        draw_rig_nav_screen(disp);
         AX_update_leds();
         return;
     }
@@ -621,21 +669,25 @@ void AX_print_screen(void)
 
     glcd_clear(disp, GLCD_WHITE);
 
-    /* Top bar (y=0..9): Inverted rig title + mini I/O meters + subpage pips */
+    /* Top bar (y=0..9): Inverted rig title + BYP tag or mini I/O meters + subpage pips */
     char hdr[20];
     snprintf(hdr, sizeof(hdr), "%02u %.11s", (unsigned)g_rig_index, g_rig_name);
     glcd_text(disp, 2, 1, hdr, Terminal5x7, GLCD_BLACK);
 
-    /* Mini vertical I/O peak bars (x=96..103) */
-    uint8_t in_h = (uint8_t)((g_meter_in_pct * 6u) / 100u);
-    uint8_t out_h = (uint8_t)((g_meter_out_pct * 6u) / 100u);
-    if (in_h > 0)
-        glcd_rect_fill(disp, 96, (uint8_t)(8 - in_h), 3, in_h, GLCD_BLACK);
-    if (out_h > 0)
-        glcd_rect_fill(disp, 100, (uint8_t)(8 - out_h), 3, out_h, GLCD_BLACK);
+    if (!g_block_enabled[g_active_block]) {
+        glcd_text(disp, 92, 2, "BYP", Terminal3x5, GLCD_BLACK);
+    } else {
+        uint8_t in_h = (uint8_t)((g_meter_in_pct * 6u) / 100u);
+        uint8_t out_h = (uint8_t)((g_meter_out_pct * 6u) / 100u);
+        if (in_h > 0)
+            glcd_rect_fill(disp, 96, (uint8_t)(8 - in_h), 3, in_h, GLCD_BLACK);
+        if (out_h > 0)
+            glcd_rect_fill(disp, 100, (uint8_t)(8 - out_h), 3, out_h, GLCD_BLACK);
+    }
 
-    /* Subpage pips (I / II / III) on right of top bar */
-    for (uint8_t s = 0; s < 3; s++) {
+    /* Subpage pips (only as many as this block actually uses) */
+    uint8_t sub_cnt = k_block_subpages[g_active_block];
+    for (uint8_t s = 0; s < sub_cnt; s++) {
         uint8_t px = (uint8_t)(108 + s * 6);
         if (s == g_active_subpage)
             glcd_rect_fill(disp, px, 2, 4, 6, GLCD_BLACK);
@@ -653,6 +705,16 @@ void AX_print_screen(void)
 
     glcd_update(disp);
     AX_update_leds();
+}
+
+void AX_close_overlays(void)
+{
+    if (g_tuner_active) {
+        g_tuner_active = false;
+        ax_emit_tuner(false, g_tuner_mute);
+    }
+    g_block_picker_open = false;
+    g_rig_nav_open = false;
 }
 
 void AX_set_state(void)
@@ -674,15 +736,19 @@ static void adjust_param(uint8_t encoder, int8_t dir)
         return;
     }
 
+    if (g_rig_nav_open) {
+        AX_next_rig(dir);
+        return;
+    }
+
     if (g_block_picker_open) {
-        if (encoder == 0) {
-            int8_t next = (int8_t)g_active_block + dir;
-            if (next < 0) next = AX_BLOCK_COUNT - 1;
-            if (next >= AX_BLOCK_COUNT) next = 0;
-            g_active_block = (ax_block_t)next;
-            g_active_subpage = 0;
-            AX_print_screen();
-        }
+        /* Any knob scrolls through all 6 blocks */
+        int8_t next = (int8_t)g_active_block + dir;
+        if (next < 0) next = AX_BLOCK_COUNT - 1;
+        if (next >= AX_BLOCK_COUNT) next = 0;
+        g_active_block = (ax_block_t)next;
+        g_active_subpage = 0;
+        AX_print_screen();
         return;
     }
 
@@ -690,7 +756,22 @@ static void adjust_param(uint8_t encoder, int8_t dir)
     if (p->fmt == AX_FMT_LOCKED)
         return;
 
-    float v = p->value + (float)dir * p->step;
+    /* Dynamic acceleration (4x on fast turn) or Fine mode (0.2x) for continuous params */
+    float step = p->step;
+    if (p->fmt != AX_FMT_BOOL && p->fmt != AX_FMT_ENUM) {
+        TickType_t now = xTaskGetTickCount();
+        if (g_fine_mode[encoder]) {
+            step = p->step * 0.2f;
+            if (step < 0.01f) step = 0.01f;
+        } else if (g_last_enc_dir[encoder] == dir &&
+                   (now - g_last_enc_tick[encoder]) < pdMS_TO_TICKS(60)) {
+            step = p->step * 4.0f;
+        }
+        g_last_enc_tick[encoder] = now;
+        g_last_enc_dir[encoder] = dir;
+    }
+
+    float v = p->value + (float)dir * step;
     if (v < p->min_val) v = p->min_val;
     if (v > p->max_val) v = p->max_val;
     p->value = v;
@@ -709,6 +790,20 @@ void AX_enc_down(uint8_t encoder)
     adjust_param(encoder, -1);
 }
 
+static void picker_select_block(ax_block_t target)
+{
+    if (g_active_block == target) {
+        /* Pressing already-focused block toggles its bypass state */
+        g_block_enabled[target] = !g_block_enabled[target];
+        ax_emit_bypass((uint8_t)target, g_block_enabled[target]);
+    } else {
+        g_active_block = target;
+        g_active_subpage = 0;
+        g_block_picker_open = false;
+    }
+    AX_print_screen();
+}
+
 void AX_enc_enter(uint8_t encoder)
 {
     if (encoder >= 3)
@@ -723,27 +818,43 @@ void AX_enc_enter(uint8_t encoder)
         return;
     }
 
-    if (g_block_picker_open) {
-        if (encoder == 1) {
-            g_block_enabled[g_active_block] = !g_block_enabled[g_active_block];
-            ax_emit_bypass((uint8_t)g_active_block, g_block_enabled[g_active_block]);
-        } else {
-            g_block_picker_open = false;
-        }
+    if (g_rig_nav_open) {
+        g_rig_nav_open = false;
         AX_print_screen();
         return;
     }
 
+    if (g_block_picker_open) {
+        /* 2x3 Direct Matrix: Knobs 1..3 select top row (GATE, AMP, EQ) */
+        picker_select_block((ax_block_t)encoder);
+        return;
+    }
+
     ax_param_t *p = &g_params[g_active_block][g_active_subpage][encoder];
+    if (p->fmt == AX_FMT_LOCKED)
+        return;
+
+    if (naveg_is_shift_held()) {
+        /* Safe Shift + Push resets parameter to canonical default */
+        naveg_consume_shift();
+        p->value = p->def_val;
+        g_fine_mode[encoder] = false;
+        ax_emit_param(p->param_id, p->value);
+        AX_print_screen();
+        return;
+    }
+
     if (p->fmt == AX_FMT_BOOL) {
         p->value = (p->value >= 0.5f) ? 0.0f : 1.0f;
+        ax_emit_param(p->param_id, p->value);
     } else if (p->fmt == AX_FMT_ENUM && p->enum_count > 0) {
         int next = ((int)(p->value + 0.5f) + 1) % (int)p->enum_count;
         p->value = (float)next;
-    } else if (p->fmt != AX_FMT_LOCKED) {
-        p->value = p->def_val;
+        ax_emit_param(p->param_id, p->value);
+    } else {
+        /* Safe Single Push toggles FINE step mode (never wipes live tone) */
+        g_fine_mode[encoder] = !g_fine_mode[encoder];
     }
-    ax_emit_param(p->param_id, p->value);
     AX_print_screen();
 }
 
@@ -756,11 +867,21 @@ void AX_button_pressed(uint8_t button)
         return;
     }
 
-    if (g_block_picker_open) {
-        g_block_picker_open = false;
+    if (g_rig_nav_open) {
+        g_rig_nav_open = false;
+        AX_print_screen();
+        return;
     }
 
-    if (button < 3) {
+    if (g_block_picker_open) {
+        /* 2x3 Direct Matrix: Subpage I..III select bottom row (CAB, DELAY, REVERB) */
+        if (button < 3) {
+            picker_select_block((ax_block_t)(3 + button));
+        }
+        return;
+    }
+
+    if (button < k_block_subpages[g_active_block]) {
         g_active_subpage = button;
         AX_print_screen();
     }
@@ -768,8 +889,41 @@ void AX_button_pressed(uint8_t button)
 
 void AX_foot_change(uint8_t foot, uint8_t pressed)
 {
-    if (!pressed)
+    if (foot >= 3)
         return;
+
+    /* Dwarf mapping: foot 2 = Footswitch A, foot 0 = Footswitch B, foot 1 = Footswitch C */
+    g_foot_held[foot] = (pressed != 0);
+
+    if (pressed) {
+        /* Check two-switch chords on press: A+B -> Tuner, B+C -> Rig Nav */
+        if (g_foot_held[2] && g_foot_held[0]) {
+            g_foot_chord_used = true;
+            g_rig_nav_open = false;
+            AX_toggle_tuner();
+            return;
+        }
+        if (g_foot_held[0] && g_foot_held[1]) {
+            g_foot_chord_used = true;
+            if (g_tuner_active) {
+                g_tuner_active = false;
+                ax_emit_tuner(false, g_tuner_mute);
+            }
+            g_block_picker_open = false;
+            g_rig_nav_open = !g_rig_nav_open;
+            AX_print_screen();
+            return;
+        }
+        return;
+    }
+
+    /* On release: if a chord was used, swallow single-switch action until all released */
+    if (g_foot_chord_used) {
+        if (!g_foot_held[0] && !g_foot_held[1] && !g_foot_held[2]) {
+            g_foot_chord_used = false;
+        }
+        return;
+    }
 
     if (g_tuner_active) {
         g_tuner_active = false;
@@ -778,7 +932,18 @@ void AX_foot_change(uint8_t foot, uint8_t pressed)
         return;
     }
 
-    /* Dwarf mapping: foot 2 = Footswitch A, foot 0 = Footswitch B, foot 1 = Footswitch C */
+    if (g_rig_nav_open) {
+        if (foot == 0) {
+            AX_next_rig(-1);
+        } else if (foot == 1) {
+            AX_next_rig(1);
+        } else if (foot == 2) {
+            g_rig_nav_open = false;
+            AX_print_screen();
+        }
+        return;
+    }
+
     if (foot == 2) {
         g_global_bypass = !g_global_bypass;
         ax_emit_bypass(255, !g_global_bypass);
@@ -800,6 +965,11 @@ void AX_shift_pressed(void)
         AX_print_screen();
         return;
     }
+    if (g_rig_nav_open) {
+        g_rig_nav_open = false;
+        AX_print_screen();
+        return;
+    }
     g_block_picker_open = !g_block_picker_open;
     AX_print_screen();
 }
@@ -808,7 +978,21 @@ void AX_toggle_tuner(void)
 {
     g_tuner_active = !g_tuner_active;
     g_block_picker_open = false;
+    g_rig_nav_open = false;
+    g_foot_chord_used = true;
     ax_emit_tuner(g_tuner_active, g_tuner_mute);
+    AX_print_screen();
+}
+
+void AX_toggle_rig_nav(void)
+{
+    if (g_tuner_active) {
+        g_tuner_active = false;
+        ax_emit_tuner(false, g_tuner_mute);
+    }
+    g_block_picker_open = false;
+    g_rig_nav_open = !g_rig_nav_open;
+    g_foot_chord_used = true;
     AX_print_screen();
 }
 
