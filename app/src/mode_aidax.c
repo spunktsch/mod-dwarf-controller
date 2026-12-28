@@ -592,7 +592,7 @@ static void draw_block_picker_screen(glcd_t *disp)
         }
     }
 
-    draw_text_centered(disp, 0, 128, 57, "K1-3:TOP  I-III:BOT  SHFT:OK", Terminal3x5, GLCD_BLACK);
+    draw_text_centered(disp, 0, 128, 57, "K1:OPEN  K2:BYP  K3/SHFT:EXIT", Terminal3x5, GLCD_BLACK);
     glcd_update(disp);
 }
 
@@ -790,17 +790,17 @@ void AX_enc_down(uint8_t encoder)
     adjust_param(encoder, -1);
 }
 
-static void picker_select_block(ax_block_t target)
+static void picker_toggle_focused_bypass(void)
 {
-    if (g_active_block == target) {
-        /* Pressing already-focused block toggles its bypass state */
-        g_block_enabled[target] = !g_block_enabled[target];
-        ax_emit_bypass((uint8_t)target, g_block_enabled[target]);
+    if (g_active_block == AX_BLOCK_AMP) {
+        g_global_bypass = !g_global_bypass;
+        g_block_enabled[AX_BLOCK_AMP] = !g_global_bypass;
+        ax_emit_bypass((uint8_t)AX_BLOCK_AMP, !g_global_bypass);
     } else {
-        g_active_block = target;
-        g_active_subpage = 0;
-        g_block_picker_open = false;
+        g_block_enabled[g_active_block] = !g_block_enabled[g_active_block];
+        ax_emit_bypass((uint8_t)g_active_block, g_block_enabled[g_active_block]);
     }
+    AX_update_leds();
     AX_print_screen();
 }
 
@@ -825,8 +825,19 @@ void AX_enc_enter(uint8_t encoder)
     }
 
     if (g_block_picker_open) {
-        /* 2x3 Direct Matrix: Knobs 1..3 select top row (GATE, AMP, EQ) */
-        picker_select_block((ax_block_t)encoder);
+        if (encoder == 0) {
+            /* K1 Push: open the currently focused block */
+            g_active_subpage = 0;
+            g_block_picker_open = false;
+            AX_print_screen();
+        } else if (encoder == 1) {
+            /* K2 Push: toggle bypass on the focused block */
+            picker_toggle_focused_bypass();
+        } else {
+            /* K3 Push: exit Signal Chain picker */
+            g_block_picker_open = false;
+            AX_print_screen();
+        }
         return;
     }
 
@@ -874,9 +885,12 @@ void AX_button_pressed(uint8_t button)
     }
 
     if (g_block_picker_open) {
-        /* 2x3 Direct Matrix: Subpage I..III select bottom row (CAB, DELAY, REVERB) */
+        /* Subpage I..III jump directly to bottom row (CAB, DELAY, REVERB) */
         if (button < 3) {
-            picker_select_block((ax_block_t)(3 + button));
+            g_active_block = (ax_block_t)(3 + button);
+            g_active_subpage = 0;
+            g_block_picker_open = false;
+            AX_print_screen();
         }
         return;
     }
