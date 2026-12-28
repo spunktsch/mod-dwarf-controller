@@ -101,6 +101,7 @@ void naveg_foot_double_press(uint8_t foot);
 void naveg_button_pressed(uint8_t button);
 void naveg_button_released(uint8_t button);
 void naveg_shift_pressed();
+void naveg_shift_hold(void);
 void naveg_shift_releaed();
 uint8_t naveg_dialog_status(void);
 uint8_t naveg_dialog(char *msg);
