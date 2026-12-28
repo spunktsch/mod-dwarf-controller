@@ -69,13 +69,16 @@ static const char * const k_block_full[AX_BLOCK_COUNT] = {
     "GATE", "AMP", "EQ", "CAB", "DELAY", "REVERB"
 };
 
+/* Per-block RGB LED palette (1:1 synchronized with Companion Web UI signal chain):
+ * GATE=YELLOW(Amber), AMP=GREEN(Acid-Lime), EQ=RED(Crimson),
+ * CAB=WHITE(Silkscreen), DELAY=CYAN, REVERB=MAGENTA */
 static const uint8_t k_block_led_color[AX_BLOCK_COUNT] = {
-    CYAN,    /* GATE */
-    GREEN,   /* AMP (Acid-Lime) */
-    YELLOW,  /* EQ */
-    WHITE,   /* CAB */
-    BLUE,    /* DELAY */
-    MAGENTA  /* REVERB */
+    YELLOW,  /* GATE   (#F5A623) */
+    GREEN,   /* AMP    (#9EF902) */
+    RED,     /* EQ     (#F04E4E) */
+    WHITE,   /* CAB    (#E8DFC8) */
+    CYAN,    /* DELAY  (#7CE8FF) */
+    MAGENTA  /* REVERB (#C77DFF) */
 };
 
 static const uint8_t k_block_subpages[AX_BLOCK_COUNT] = {
@@ -612,28 +615,48 @@ static void draw_corner_brackets(glcd_t *disp, uint8_t x, uint8_t y, uint8_t w, 
     glcd_vline(disp, rx, (uint8_t)(by - t + 1), t, GLCD_BLACK);
 }
 
+static void ax_led_set(uint8_t led_id, uint8_t color)
+{
+    ledz_t *led = hardware_leds(led_id);
+    /* Always clear all 3 RGB channels first so previous color bits never bleed */
+    ledz_off(led, WHITE);
+    ledz_on(led, color);
+}
+
+static void ax_led_clear(uint8_t led_id)
+{
+    ledz_off(hardware_leds(led_id), WHITE);
+}
+
 static void draw_chain_arrow(glcd_t *disp, uint8_t x, uint8_t cy)
 {
-    glcd_hline(disp, x, cy, 4, GLCD_BLACK);
-    glcd_vline(disp, (uint8_t)(x + 2), (uint8_t)(cy - 1), 3, GLCD_BLACK);
+    /* Crisp 3px-wide right-pointing chevron '>' (unmistakable signal direction) */
+    glcd_hline(disp, x, (uint8_t)(cy - 2), 1, GLCD_BLACK);
+    glcd_hline(disp, (uint8_t)(x + 1), (uint8_t)(cy - 1), 1, GLCD_BLACK);
+    glcd_hline(disp, (uint8_t)(x + 2), cy, 1, GLCD_BLACK);
+    glcd_hline(disp, (uint8_t)(x + 1), (uint8_t)(cy + 1), 1, GLCD_BLACK);
+    glcd_hline(disp, x, (uint8_t)(cy + 2), 1, GLCD_BLACK);
 }
 
 static void draw_block_picker_screen(glcd_t *disp)
 {
     glcd_clear(disp, GLCD_WHITE);
 
-    char pos_buf[8];
-    snprintf(pos_buf, sizeof(pos_buf), "%u/%u", (unsigned)(g_picker_cursor + 1), (unsigned)AX_BLOCK_COUNT);
+    char pos_buf[12];
+    snprintf(pos_buf, sizeof(pos_buf), "R%02u %u/%u",
+             (unsigned)g_rig_index,
+             (unsigned)(g_picker_cursor + 1),
+             (unsigned)AX_BLOCK_COUNT);
     glcd_text(disp, 3, 1, "SIGNAL CHAIN", Terminal5x7, GLCD_BLACK);
-    glcd_text(disp, 110, 2, pos_buf, Terminal3x5, GLCD_BLACK);
+    glcd_text(disp, 96, 2, pos_buf, Terminal3x5, GLCD_BLACK);
     glcd_rect_invert(disp, 0, 0, 128, 10);
 
     for (uint8_t i = 0; i < AX_BLOCK_COUNT; i++) {
         uint8_t col = (uint8_t)(i % 3);
         uint8_t row = (uint8_t)(i / 3);
-        uint8_t x = (uint8_t)(2 + col * 43);
+        uint8_t x = (uint8_t)(1 + col * 43);
         uint8_t y = (uint8_t)(13 + row * 22);
-        uint8_t w = 38;
+        uint8_t w = 39;
         uint8_t h = 18;
         bool focused = (i == (uint8_t)g_picker_cursor);
         bool enabled = g_block_enabled[i];
@@ -647,26 +670,31 @@ static void draw_block_picker_screen(glcd_t *disp)
             glcd_rect_fill(disp, (uint8_t)(x + 2), (uint8_t)(y + 2), 2, 2, GLCD_BLACK);
         }
 
-        if (focused) {
+        if (focused && enabled) {
+            /* Focused + ON: solid inverted card */
             glcd_rect_invert(disp, x, y, w, h);
+        } else if (focused && !enabled) {
+            /* Focused + BYP: inverted title bar + open corner brackets so BYP stays obvious */
+            glcd_rect_invert(disp, x, y, w, 10);
+            draw_corner_brackets(disp, x, y, w, h);
         } else if (enabled) {
             glcd_rect(disp, x, y, w, h, GLCD_BLACK);
         } else {
             draw_corner_brackets(disp, x, y, w, h);
         }
 
-        /* Draw signal-flow arrow to next block in row */
+        /* Draw right-pointing chevron between blocks in each row */
         if (col < 2) {
             draw_chain_arrow(disp, (uint8_t)(x + w + 1), (uint8_t)(y + h / 2));
         }
     }
 
-    /* Subtle row-to-row signal-flow bridge between row 0 (EQ) and row 1 (CAB) */
-    glcd_vline(disp, 107, 31, 2, GLCD_BLACK);
-    glcd_hline(disp, 21, 33, 87, GLCD_BLACK);
-    glcd_vline(disp, 21, 33, 2, GLCD_BLACK);
+    /* Row-to-row signal-flow bridge between row 0 (EQ) and row 1 (CAB) */
+    glcd_vline(disp, 106, 31, 2, GLCD_BLACK);
+    glcd_hline(disp, 20, 33, 87, GLCD_BLACK);
+    glcd_vline(disp, 20, 33, 2, GLCD_BLACK);
 
-    draw_text_centered(disp, 0, 128, 57, "K1:OPEN  K2:BYP  K3/SHFT:EXIT", Terminal3x5, GLCD_BLACK);
+    draw_text_centered(disp, 0, 128, 57, "K1:OPEN  K2:BYP  K3:RIG/EXIT", Terminal3x5, GLCD_BLACK);
     glcd_update(disp);
 }
 
@@ -674,53 +702,51 @@ void AX_update_leds(void)
 {
     if (g_tuner_active) {
         bool locked = (g_tuner_cents >= -2 && g_tuner_cents <= 2);
-        uint8_t col = locked ? GREEN : YELLOW;
-        ledz_on(hardware_leds(AX_LED_MOD), col);
-        ledz_on(hardware_leds(AX_LED_FOOT_A), g_tuner_mute ? RED : GREEN);
-        ledz_off(hardware_leds(AX_LED_FOOT_B), WHITE);
-        ledz_off(hardware_leds(AX_LED_FOOT_C), WHITE);
-        ledz_off(hardware_leds(AX_LED_KNOB_1), WHITE);
-        ledz_off(hardware_leds(AX_LED_KNOB_2), WHITE);
-        ledz_off(hardware_leds(AX_LED_KNOB_3), WHITE);
+        ax_led_set(AX_LED_MOD, locked ? GREEN : YELLOW);
+        ax_led_set(AX_LED_FOOT_A, g_tuner_mute ? RED : GREEN);
+        ax_led_clear(AX_LED_FOOT_B);
+        ax_led_clear(AX_LED_FOOT_C);
+        ax_led_clear(AX_LED_KNOB_1);
+        ax_led_clear(AX_LED_KNOB_2);
+        ax_led_clear(AX_LED_KNOB_3);
         return;
     }
 
     /* MOD Pilot LED: Red on clip or global bypass, steady Acid-Lime when processing */
     if (g_meter_clip || g_global_bypass)
-        ledz_on(hardware_leds(AX_LED_MOD), RED);
+        ax_led_set(AX_LED_MOD, RED);
     else
-        ledz_on(hardware_leds(AX_LED_MOD), GREEN);
+        ax_led_set(AX_LED_MOD, GREEN);
 
     if (g_block_picker_open) {
-        /* Picker LEDs mirror the 3 knob actions: K1=focused block color, K2=ON/BYP, K3=off */
-        ledz_on(hardware_leds(AX_LED_KNOB_1), k_block_led_color[g_picker_cursor]);
-        ledz_on(hardware_leds(AX_LED_KNOB_2), g_block_enabled[g_picker_cursor] ? GREEN : RED);
-        ledz_off(hardware_leds(AX_LED_KNOB_3), WHITE);
+        /* Picker LEDs: K1=focused block color, K2=ON(GREEN)/BYP(RED), K3=RIG(WHITE) */
+        ax_led_set(AX_LED_KNOB_1, k_block_led_color[g_picker_cursor]);
+        ax_led_set(AX_LED_KNOB_2, g_block_enabled[g_picker_cursor] ? GREEN : RED);
+        ax_led_set(AX_LED_KNOB_3, WHITE);
     } else {
         uint8_t blk_col = k_block_led_color[g_active_block];
         for (uint8_t i = 0; i < 3; i++) {
-            ledz_t *led = hardware_leds((uint8_t)(AX_LED_KNOB_1 + i));
             if (g_params[g_active_block][g_active_subpage][i].fmt == AX_FMT_LOCKED || !g_block_enabled[g_active_block])
-                ledz_off(led, WHITE);
+                ax_led_clear((uint8_t)(AX_LED_KNOB_1 + i));
             else
-                ledz_on(led, blk_col);
+                ax_led_set((uint8_t)(AX_LED_KNOB_1 + i), blk_col);
         }
     }
 
     if (!g_global_bypass)
-        ledz_on(hardware_leds(AX_LED_FOOT_A), GREEN);
+        ax_led_set(AX_LED_FOOT_A, GREEN);
     else
-        ledz_off(hardware_leds(AX_LED_FOOT_A), WHITE);
+        ax_led_clear(AX_LED_FOOT_A);
 
     if (g_block_enabled[AX_BLOCK_DELAY])
-        ledz_on(hardware_leds(AX_LED_FOOT_B), BLUE);
+        ax_led_set(AX_LED_FOOT_B, CYAN);
     else
-        ledz_off(hardware_leds(AX_LED_FOOT_B), WHITE);
+        ax_led_clear(AX_LED_FOOT_B);
 
     if (g_block_enabled[AX_BLOCK_REVERB])
-        ledz_on(hardware_leds(AX_LED_FOOT_C), MAGENTA);
+        ax_led_set(AX_LED_FOOT_C, MAGENTA);
     else
-        ledz_off(hardware_leds(AX_LED_FOOT_C), WHITE);
+        ax_led_clear(AX_LED_FOOT_C);
 }
 
 void AX_print_screen(void)
@@ -823,12 +849,25 @@ static void adjust_param(uint8_t encoder, int8_t dir)
     }
 
     if (g_block_picker_open) {
-        /* Non-destructive cursor scroll through all 6 blocks */
-        int8_t next = (int8_t)g_picker_cursor + dir;
-        if (next < 0) next = AX_BLOCK_COUNT - 1;
-        if (next >= AX_BLOCK_COUNT) next = 0;
-        g_picker_cursor = (ax_block_t)next;
-        AX_print_screen();
+        if (encoder == 0) {
+            /* K1 turn: non-destructive cursor scroll through all 6 blocks */
+            int8_t next = (int8_t)g_picker_cursor + dir;
+            if (next < 0) next = AX_BLOCK_COUNT - 1;
+            if (next >= AX_BLOCK_COUNT) next = 0;
+            g_picker_cursor = (ax_block_t)next;
+            AX_print_screen();
+        } else if (encoder == 1) {
+            /* K2 turn: CW = ON, CCW = BYP for the focused block */
+            bool enable = (dir > 0);
+            if (g_block_enabled[g_picker_cursor] != enable) {
+                g_block_enabled[g_picker_cursor] = enable;
+                ax_emit_bypass((uint8_t)g_picker_cursor, enable);
+                AX_print_screen();
+            }
+        } else {
+            /* K3 turn: switch active Rig directly from Signal Chain */
+            AX_next_rig(dir);
+        }
         return;
     }
 
